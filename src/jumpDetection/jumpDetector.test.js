@@ -4,11 +4,9 @@
 
 import { JumpDetector } from './jumpDetector';
 import { posePubSub } from '../utils/pubsub';
-import { performanceProfiler } from '../utils/performanceProfiler';
 
 // Mock dependencies
 jest.mock('../utils/pubsub');
-jest.mock('../utils/performanceProfiler');
 
 describe('JumpDetector', () => {
   let detector;
@@ -25,9 +23,6 @@ describe('JumpDetector', () => {
     mockUnsubscribe = jest.fn();
     posePubSub.subscribe = jest.fn(() => mockUnsubscribe);
     posePubSub.getSubscriberCount = jest.fn(() => 1);
-    
-    performanceProfiler.start = jest.fn(() => 'timer-id');
-    performanceProfiler.end = jest.fn();
     
     mockOnJumpDetected = jest.fn();
     mockOnLandingDetected = jest.fn();

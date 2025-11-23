@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { SMOOTHING_CONFIG, PERFORMANCE_CONFIG, getModelConfig, DEFAULT_MODEL } from '../config/poseConfig';
+import { SMOOTHING_CONFIG, PERFORMANCE_CONFIG, RENDERER_CONFIG, getModelConfig, DEFAULT_MODEL, getModelHandlerFunction } from '../config/poseConfig';
 import { createPoseModel, getModelMetadata } from '../models/poseModelFactory';
 import { AngleSmoother, LandmarkSmoother } from '../utils/smoothing';
-import { createBlazePoseHandler, createMoveNetHandler, drawPoseForModel } from './modelHandlers';
-import { performanceProfiler } from '../utils/performanceProfiler';
+import { createBlazePoseHandler, createMoveNetHandler } from './modelHandlers';
+import { getRenderer } from '../utils/poseRenderer';
 
 /**
- * Custom hook for multi-model pose detection (BlazePose & MoveNet)
- * @param {string} modelType - 'blazepose' or 'movenet' (default: DEFAULT_MODEL)
+ * Custom hook for multi-model pose detection (BlazePose & Holistic)
+ * @param {string} modelType - 'blazepose' or 'holistic' (default: DEFAULT_MODEL)
  * @returns {Object} Pose detection state and methods
  */
 export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
@@ -36,6 +36,8 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
   const lastOrientationsRef = useRef(null);
   const modelMetadataRef = useRef(null);
   const lastFpsRef = useRef(0);
+  const poseRendererRef = useRef(null);
+  const lastPoseDataRef = useRef(null); // Cache for continuous rendering
   
   // Initialize smoothers
   useEffect(() => {
@@ -56,8 +58,8 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
       landmarkSmootherRef.current = new LandmarkSmoother(
         SMOOTHING_CONFIG.landmarkSmoothing,
         SMOOTHING_CONFIG.landmarkSmoothingMethod === 'kalman', // Use specified method for landmarks
-        SMOOTHING_CONFIG.kalmanProcessNoise || 0.001,
-        SMOOTHING_CONFIG.kalmanMeasurementNoise || 0.25
+        SMOOTHING_CONFIG.kalmanProcessNoise || 0.001, // Use config value or fallback
+        SMOOTHING_CONFIG.kalmanMeasurementNoise || 0.4 // Use config value or fallback (higher = more smoothing)
       );
     }
   }, []);
@@ -111,15 +113,43 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
         const modelMetadata = getModelMetadata(currentModelType);
         modelMetadataRef.current = modelMetadata;
         
+        // Create renderer for this model type
+        if (RENDERER_CONFIG.enabled) {
+          try {
+            poseRendererRef.current = getRenderer(currentModelType, {
+              showSkeleton: RENDERER_CONFIG.showSkeleton,
+              showKeypoints: RENDERER_CONFIG.showKeypoints,
+              showLabels: RENDERER_CONFIG.showLabels,
+              skeletonColor: RENDERER_CONFIG.skeletonColor,
+              keypointColor: RENDERER_CONFIG.keypointColor,
+              keypointRadius: RENDERER_CONFIG.keypointRadius,
+              lineWidth: RENDERER_CONFIG.lineWidth,
+              minVisibility: RENDERER_CONFIG.minVisibility,
+            });
+            if (process.env.NODE_ENV === 'development') {
+              console.log('[usePoseDetection] Renderer created:', {
+                modelType: currentModelType,
+                hasRenderer: !!poseRendererRef.current,
+                rendererType: poseRendererRef.current?.constructor?.name,
+                connections: poseRendererRef.current?.connections?.length || 0,
+              });
+            }
+          } catch (err) {
+            console.error('[usePoseDetection] Error creating renderer:', err);
+            poseRendererRef.current = null;
+          }
+        } else {
+          poseRendererRef.current = null;
+        }
+        
         // Create model instance
         // Use worker for BlazePose if configured (default: true)
-        const useWorker = currentModelType === 'blazepose' && (config.useWorker !== false);
+        // For other models, check config.useWorker or default to false
+        const useWorker = (currentModelType === 'blazepose' && (config.useWorker !== false)) || 
+                         (config.useWorker === true);
         
-        if (currentModelType === 'movenet') {
-          setLoadingProgress('Loading MoveNet model...');
-        } else {
-          setLoadingProgress('Loading BlazePose model...');
-        }
+        // Use model name from metadata for loading message
+        setLoadingProgress(`Loading ${modelMetadata.name || currentModelType} model...`);
         
         const model = createPoseModel(currentModelType, config, useWorker);
         
@@ -139,9 +169,9 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
       } catch (err) {
         console.error(`Error initializing ${currentModelType} model:`, err);
         if (isMounted) {
-          const errorMessage = currentModelType === 'movenet'
-            ? `Failed to load MoveNet model: ${err.message || 'Unknown error'}. Make sure you have internet connection.`
-            : `Failed to load BlazePose model: ${err.message || 'Unknown error'}. Make sure WebGPU is supported and the worker file is accessible.`;
+          const modelName = modelMetadataRef.current?.name || currentModelType;
+          const errorMessage = `Failed to load ${modelName} model: ${err.message || 'Unknown error'}. ` +
+            `Please check the browser console for more details.`;
           setError(errorMessage);
           setIsModelLoaded(false);
           setIsLoading(false);
@@ -165,6 +195,7 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
       lastLandmarksRef.current = null;
       lastAnglesRef.current = null;
       lastOrientationsRef.current = null;
+      poseRendererRef.current = null;
     };
   }, [currentModelType]);
   
@@ -205,10 +236,7 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
 
   // Run inference on video frame - uses model-specific handler
   const runInference = useCallback(async (video, canvas, ctx, currentFps) => {
-    const timerId = performanceProfiler.start('usePoseDetection.runInference', { modelType: currentModelType });
-    
     if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
-      if (timerId) performanceProfiler.end(timerId, { skipped: true, reason: 'notReady' });
       return;
     }
 
@@ -225,28 +253,12 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
       // This ensures maximum responsiveness and no missed jumps
       frameSkipCounterRef.current++;
       
-      // Use model-specific handler based on current model type
-      const isBlazePose = currentModelType === 'blazepose';
-
-      if (isBlazePose) {
-        // BlazePose handler (synchronous detection)
-        await createBlazePoseHandler(
-          poseModelRef,
-          lastLandmarksRef,
-          lastAnglesRef,
-          lastOrientationsRef,
-          angleSmootherRef,
-          orientationSmootherRef,
-          landmarkSmootherRef,
-          setAngles,
-          setOrientations,
-          modelMetadataRef,
-          frameSkipCounterRef,
-          shouldRunDetection
-        )(video, canvas, ctx, currentFps);
-      } else {
-        // MoveNet handler (asynchronous detection)
-        await createMoveNetHandler(
+      // Use model-specific handler - check registry first, then fall back to defaults
+      const customHandler = getModelHandlerFunction(currentModelType);
+      
+      if (customHandler) {
+        // Use custom handler from registry
+        await customHandler(
           poseModelRef,
           lastLandmarksRef,
           lastAnglesRef,
@@ -259,13 +271,71 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
           modelMetadataRef,
           frameSkipCounterRef,
           shouldRunDetection,
-          isRunningRef
+          isRunningRef,
+          poseRendererRef
         )(video, canvas, ctx, currentFps);
+      } else {
+        // Fall back to default handlers for built-in models
+        const isBlazePose = currentModelType === 'blazepose';
+        const isHolistic = currentModelType === 'holistic';
+        const isMoveNet = currentModelType === 'movenet';
+
+        if (isMoveNet) {
+          // MoveNet handler (asynchronous detection, TensorFlow.js model)
+          await createMoveNetHandler(
+            poseModelRef,
+            lastLandmarksRef,
+            lastAnglesRef,
+            lastOrientationsRef,
+            angleSmootherRef,
+            orientationSmootherRef,
+            landmarkSmootherRef,
+            setAngles,
+            setOrientations,
+            modelMetadataRef,
+            frameSkipCounterRef,
+            shouldRunDetection,
+            poseRendererRef,
+            lastPoseDataRef // Pass pose data cache for continuous rendering
+          )(video, canvas, ctx, currentFps);
+        } else if (isBlazePose || isHolistic) {
+          // BlazePose and Holistic handlers (synchronous detection, MediaPipe models)
+          await createBlazePoseHandler(
+            poseModelRef,
+            lastLandmarksRef,
+            lastAnglesRef,
+            lastOrientationsRef,
+            angleSmootherRef,
+            orientationSmootherRef,
+            landmarkSmootherRef,
+            setAngles,
+            setOrientations,
+            modelMetadataRef,
+            frameSkipCounterRef,
+            shouldRunDetection,
+            poseRendererRef,
+            lastPoseDataRef // Pass pose data cache for continuous rendering
+          )(video, canvas, ctx, currentFps);
+        } else {
+          // Default to BlazePose handler for unknown models
+          await createBlazePoseHandler(
+            poseModelRef,
+            lastLandmarksRef,
+            lastAnglesRef,
+            lastOrientationsRef,
+            angleSmootherRef,
+            orientationSmootherRef,
+            landmarkSmootherRef,
+            setAngles,
+            setOrientations,
+            modelMetadataRef,
+            frameSkipCounterRef,
+            shouldRunDetection,
+            poseRendererRef,
+            lastPoseDataRef // Pass pose data cache for continuous rendering
+          )(video, canvas, ctx, currentFps);
+        }
       }
-      
-      if (timerId) performanceProfiler.end(timerId, { shouldRunDetection });
-    } else {
-      if (timerId) performanceProfiler.end(timerId, { skipped: true, reason: 'sameFrame' });
     }
   }, [currentModelType]);
 
@@ -309,16 +379,16 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
       lastOrientationsRef.current = null;
 
         const processFrame = async (currentTime) => {
-        const frameTimerId = performanceProfiler.start('usePoseDetection.processFrame');
-        
         if (!isRunningRef.current) {
-          if (frameTimerId) performanceProfiler.end(frameTimerId, { skipped: true, reason: 'notRunning' });
           return;
         }
 
         // Always draw video frame first - use willReadFrequently: false for better performance
         if (video.readyState >= video.HAVE_CURRENT_DATA) {
           try {
+            // Clear canvas and draw video frame
+            // This ensures clean frame for pose overlay
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
           } catch (err) {
             console.error('Error drawing video frame:', err);
@@ -327,23 +397,26 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
 
         updateFPS(currentTime);
         
-        // Run inference and wait for it to complete (especially important for MoveNet)
+        // Run inference and wait for it to complete
         // This ensures pose overlay matches the current video frame, eliminating lag
+        // The pose overlay will be drawn on top of the video frame
+        // Even if detection is skipped, cached pose data will be rendered for continuity
         try {
           await runInference(video, canvas, ctx, fps);
         } catch (err) {
           console.error('Error in inference:', err);
         }
         
-        // Draw pose with detected landmarks (now synchronized with video frame)
-        const landmarks = lastLandmarksRef.current;
-        if (landmarks && landmarks.length > 0) {
-          const drawTimerId = performanceProfiler.start('usePoseDetection.drawPose');
-          drawPoseForModel(landmarks, canvas, ctx, currentModelType);
-          if (drawTimerId) performanceProfiler.end(drawTimerId, { landmarksCount: landmarks.length });
+        // Ensure continuous rendering: if we have cached pose data but inference didn't render,
+        // render it now for smooth continuous display
+        if (poseRendererRef.current && lastPoseDataRef.current && canvas && ctx) {
+          try {
+            poseRendererRef.current.render(ctx, lastPoseDataRef.current, canvas.width, canvas.height);
+          } catch (err) {
+            // Silently fail - pose data might be stale
+          }
         }
         
-        if (frameTimerId) performanceProfiler.end(frameTimerId);
         animationFrameRef.current = requestAnimationFrame(processFrame);
       };
 
@@ -356,7 +429,7 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
     } else {
       video.addEventListener('loadedmetadata', setupCanvas, { once: true });
     }
-  }, [updateFPS, runInference]);
+  }, [updateFPS, runInference, fps]);
 
   // Stop inference loop
   const stopInferenceLoop = useCallback(() => {

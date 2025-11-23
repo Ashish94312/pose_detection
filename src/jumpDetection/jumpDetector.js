@@ -22,7 +22,6 @@
  */
 
 import { posePubSub } from '../utils/pubsub';
-import { performanceProfiler } from '../utils/performanceProfiler';
 
 // FSM States
 const FSM_STATES = {
@@ -129,14 +128,6 @@ class JumpDetector {
     }
 
     this.unsubscribe = posePubSub.subscribe((poseData) => {
-      if (process.env.NODE_ENV === 'development' && !this.previousPoseData) {
-        console.log('[JumpDetector] First pose data received', {
-          hasJoints: !!poseData?.joints,
-          jointsCount: poseData?.joints ? Object.keys(poseData.joints).length : 0,
-          hasAngles: !!poseData?.angles,
-          timestamp: poseData?.timestamp,
-        });
-      }
       this.processPoseData(poseData);
     });
 
@@ -373,10 +364,7 @@ class JumpDetector {
    * @param {Object} poseData - Pose data from pub/sub
    */
   processPoseData(poseData) {
-    const timerId = performanceProfiler.start('jumpDetector.processPoseData');
-    
     if (!poseData || !poseData.joints) {
-      if (timerId) performanceProfiler.end(timerId, { skipped: true });
       if (process.env.NODE_ENV === 'development' && !this.previousPoseData) {
         console.warn('[JumpDetector] Skipped pose data - missing joints', {
           hasPoseData: !!poseData,
@@ -449,12 +437,9 @@ class JumpDetector {
     }
     
     this.previousPoseData = poseData;
-    
-    if (timerId) performanceProfiler.end(timerId, { fsmState: this.fsmState });
   }
 
   processFSM(poseData, verticalVelocity, force, hipCenter) {
-    const timerId = performanceProfiler.start('jumpDetector.processFSM', { state: this.fsmState });
     const currentTime = poseData.timestamp;
     const timeInState = currentTime - this.stateEntryTime;
 
@@ -519,9 +504,12 @@ class JumpDetector {
           this.transitionToGrounded('Landing timeout');
         }
         break;
+
+      default:
+        console.warn(`[JumpDetector] Unknown FSM state: ${this.fsmState}`);
+        this.fsmState = FSM_STATES.GROUNDED;
+        break;
     }
-    
-    if (timerId) performanceProfiler.end(timerId, { state: this.fsmState });
   }
 
   canTransitionToTakeoff(poseData, verticalVelocity, timeInState) {
@@ -864,10 +852,7 @@ class JumpDetector {
    * Filters out horizontal movement artifacts to ensure velocity only reflects vertical movement
    */
   calculateVerticalVelocity(poseData) {
-    const timerId = performanceProfiler.start('jumpDetector.calculateVerticalVelocity');
-    
     if (!this.previousPoseData || !poseData.joints || !this.previousPoseData.joints) {
-      if (timerId) performanceProfiler.end(timerId, { skipped: true });
       return 0;
     }
 
@@ -937,7 +922,6 @@ class JumpDetector {
     
     this.lastSignificantMovement = poseData.timestamp;
     
-    if (timerId) performanceProfiler.end(timerId, { velocity: this.smoothedVelocity.toFixed(2) });
     return this.smoothedVelocity;
   }
 
@@ -946,10 +930,7 @@ class JumpDetector {
    * Pipeline: Smoothed velocity → Acceleration from smoothed velocity → Force
    */
   calculateForce(poseData, verticalVelocity) {
-    const timerId = performanceProfiler.start('jumpDetector.calculateForce');
-    
     if (!this.previousPoseData) {
-      if (timerId) performanceProfiler.end(timerId, { skipped: true });
       return null;
     }
 
@@ -1016,7 +997,6 @@ class JumpDetector {
       timestamp: poseData.timestamp,
     };
     
-    if (timerId) performanceProfiler.end(timerId, { totalForce: totalForce.toFixed(0) });
     return result;
   }
 

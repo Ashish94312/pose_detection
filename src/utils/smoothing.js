@@ -238,12 +238,17 @@ export class LandmarkSmoother {
       this.smoothedLandmarks = new Array(landmarksLength);
       for (let i = 0; i < landmarksLength; i++) {
         const l = landmarks[i];
-        this.smoothedLandmarks[i] = {
-          x: l.x,
-          y: l.y,
-          z: l.z || 0,
-          visibility: l.visibility
-        };
+        // Handle null landmarks (MoveNet returns null for low-confidence keypoints)
+        if (!l || typeof l !== 'object' || typeof l.x !== 'number' || typeof l.y !== 'number') {
+          this.smoothedLandmarks[i] = null;
+        } else {
+          this.smoothedLandmarks[i] = {
+            x: l.x,
+            y: l.y,
+            z: l.z || 0,
+            visibility: l.visibility !== undefined ? l.visibility : 1.0
+          };
+        }
       }
       return landmarks;
     }
@@ -256,7 +261,23 @@ export class LandmarkSmoother {
       // Use Kalman filter for each coordinate (better smoothing)
       for (let i = 0; i < landmarksLength; i++) {
         const landmark = landmarks[i];
+        // Skip null/undefined landmarks
+        if (!landmark || typeof landmark !== 'object' || typeof landmark.x !== 'number' || typeof landmark.y !== 'number') {
+          // Keep previous smoothed value or null
+          smoothed[i] = this.smoothedLandmarks[i] || null;
+          continue;
+        }
         const prev = this.smoothedLandmarks[i];
+        // Handle case where prev might be null (first frame or after reset)
+        if (!prev) {
+          smoothed[i] = {
+            x: landmark.x,
+            y: landmark.y,
+            z: landmark.z || 0,
+            visibility: landmark.visibility || 1.0
+          };
+          continue;
+        }
         smoothed[i] = {
           x: this.getKalmanFilter(i, 'x').update(landmark.x),
           y: this.getKalmanFilter(i, 'y').update(landmark.y),
@@ -268,7 +289,23 @@ export class LandmarkSmoother {
       // Use EMA (simpler, faster) - optimized loop
       for (let i = 0; i < landmarksLength; i++) {
         const landmark = landmarks[i];
+        // Skip null/undefined landmarks
+        if (!landmark || typeof landmark !== 'object' || typeof landmark.x !== 'number' || typeof landmark.y !== 'number') {
+          // Keep previous smoothed value or null
+          smoothed[i] = this.smoothedLandmarks[i] || null;
+          continue;
+        }
         const prev = this.smoothedLandmarks[i];
+        // Handle case where prev might be null (first frame or after reset)
+        if (!prev) {
+          smoothed[i] = {
+            x: landmark.x,
+            y: landmark.y,
+            z: landmark.z || 0,
+            visibility: landmark.visibility || 1.0
+          };
+          continue;
+        }
         const prevZ = prev.z || 0;
         const landmarkZ = landmark.z || 0;
         smoothed[i] = {

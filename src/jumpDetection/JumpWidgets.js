@@ -3,9 +3,8 @@
  * Live widgets for displaying jump detection data
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { jumpDetector } from './jumpDetector';
-import { performanceProfiler } from '../utils/performanceProfiler';
 import './JumpWidgets.css';
 
 /**
@@ -78,31 +77,22 @@ const JumpWidgets = () => {
 
     // Set up callbacks with async updates to avoid blocking jump detection
     jumpDetector.onJumpDetected = (data) => {
-      const timerId = performanceProfiler.start('JumpWidgets.onJumpDetected', { jumpNumber: data.jumpNumber });
-      
       // Schedule async update to avoid blocking the main thread
       // This allows the jump detector to continue processing the next jump immediately
       requestAnimationFrame(() => {
         setLastJump(data);
         updateStateFromDetector();
       });
-      
-      if (timerId) performanceProfiler.end(timerId, { jumpNumber: data.jumpNumber });
     };
 
     jumpDetector.onLandingDetected = (data) => {
       const callbackStartTime = performance.now();
-      const timerId = performanceProfiler.start('JumpWidgets.onLandingDetected', { 
-        jumpNumber: data.jumpNumber,
-        isValid: data.isValid 
-      });
       
       // Check if this is actually a new landing (avoid duplicate updates)
       const isNewLanding = !prevLastLandingRef.current || 
                           prevLastLandingRef.current.timestamp !== data.timestamp;
       
       if (!isNewLanding) {
-        if (timerId) performanceProfiler.end(timerId, { skipped: true, reason: 'duplicate' });
         return; // Skip duplicate landing events
       }
       
@@ -139,12 +129,6 @@ const JumpWidgets = () => {
       const callbackEndTime = performance.now();
       const uiUpdateTime = callbackEndTime - callbackStartTime;
       
-      if (timerId) performanceProfiler.end(timerId, { 
-        jumpNumber: data.jumpNumber,
-        airtime: data.airTime,
-        uiUpdateTime: uiUpdateTime.toFixed(2)
-      });
-      
       console.log('⚡ UI Update Time', {
         'UI Update Execution Time': `${uiUpdateTime.toFixed(2)} ms`,
         'Jump Number': data.jumpNumber,
@@ -157,10 +141,8 @@ const JumpWidgets = () => {
     };
 
     jumpDetector.onForceCalculated = (data) => {
-      const timerId = performanceProfiler.start('JumpWidgets.onForceCalculated');
       // Force updates can be async (non-critical)
       setForceData(data);
-      if (timerId) performanceProfiler.end(timerId);
     };
 
     // Subscribe to pose data

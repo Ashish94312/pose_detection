@@ -1,9 +1,10 @@
 import { useState, memo, useMemo } from 'react';
-import { getModelMetadata } from '../models/poseModelFactory';
+import { getModelMetadata, getRegisteredModelTypes } from '../models/poseModelFactory';
 import './ModelSelector.css';
 
 /**
  * ModelSelector component - Allows users to switch between pose detection models
+ * Dynamically reads available models from the registry
  * @param {string} currentModel - Currently selected model type
  * @param {Function} onModelChange - Callback when model changes
  * @param {boolean} isModelLoaded - Whether the current model is loaded
@@ -12,8 +13,21 @@ import './ModelSelector.css';
 const ModelSelector = memo(({ currentModel, onModelChange, isModelLoaded, isRunning }) => {
   const [isExpanded, setIsExpanded] = useState(false);
 
-  const models = useMemo(() => ['blazepose', 'movenet'], []);
-  const currentMetadata = useMemo(() => getModelMetadata(currentModel), [currentModel]);
+  // Dynamically get available models from registry
+  const models = useMemo(() => getRegisteredModelTypes(), []);
+  const currentMetadata = useMemo(() => {
+    const metadata = getModelMetadata(currentModel);
+    // Ensure metadata has required properties
+    return {
+      name: metadata?.name || currentModel || 'Unknown',
+      provider: metadata?.provider || 'Unknown',
+      keypoints: metadata?.keypoints || 0,
+      has3D: metadata?.has3D || false,
+      hasWorldLandmarks: metadata?.hasWorldLandmarks || false,
+      description: metadata?.description || `Model: ${currentModel}`,
+      ...metadata,
+    };
+  }, [currentModel]);
 
   const handleModelSelect = (modelType) => {
     if (modelType !== currentModel && !isRunning) {
@@ -43,7 +57,17 @@ const ModelSelector = memo(({ currentModel, onModelChange, isModelLoaded, isRunn
       {isExpanded && !isRunning && (
         <div className="model-selector-dropdown">
           {models.map((modelType) => {
-            const metadata = getModelMetadata(modelType);
+            const rawMetadata = getModelMetadata(modelType);
+            // Ensure metadata has required properties
+            const metadata = {
+              name: rawMetadata?.name || modelType || 'Unknown',
+              provider: rawMetadata?.provider || 'Unknown',
+              keypoints: rawMetadata?.keypoints || 0,
+              has3D: rawMetadata?.has3D || false,
+              hasWorldLandmarks: rawMetadata?.hasWorldLandmarks || false,
+              description: rawMetadata?.description || `Model: ${modelType}`,
+              ...rawMetadata,
+            };
             const isSelected = modelType === currentModel;
             
             return (

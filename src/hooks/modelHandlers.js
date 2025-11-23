@@ -4,11 +4,9 @@
  */
 
 import { SMOOTHING_CONFIG } from '../config/poseConfig';
-import { drawPose } from '../utils/poseDrawing';
 import { calculateAllAngles, calculateAllOrientations } from '../utils/poseAngles';
 import { createPoseData } from '../utils/poseSchema';
 import { posePubSub } from '../utils/pubsub';
-import { performanceProfiler } from '../utils/performanceProfiler';
 
 /**
  * BlazePose-specific inference handler
@@ -26,7 +24,8 @@ export const createBlazePoseHandler = (
   setOrientations,
   modelMetadataRef,
   frameSkipCounterRef,
-  shouldRunDetection
+  shouldRunDetection,
+  poseRendererRef = null
 ) => {
   return async (video, canvas, ctx, currentFps) => {
     if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
@@ -34,14 +33,11 @@ export const createBlazePoseHandler = (
     }
 
     let rawLandmarks = null;
-    let timerId = null;
 
     if (shouldRunDetection) {
-      timerId = performanceProfiler.start('modelHandlers.BlazePose.detect');
       try {
         // BlazePose detection is synchronous (MediaPipe)
         rawLandmarks = await poseModelRef.current.detect(video, performance.now());
-        if (timerId) performanceProfiler.end(timerId, { landmarksCount: rawLandmarks?.length || 0 });
         
         if (rawLandmarks && rawLandmarks.length > 0) {
           lastLandmarksRef.current = rawLandmarks;
@@ -49,7 +45,6 @@ export const createBlazePoseHandler = (
           lastLandmarksRef.current = null;
         }
       } catch (err) {
-        if (timerId) performanceProfiler.end(timerId, { error: err.message });
         console.error('Error running BlazePose detection:', err);
         lastLandmarksRef.current = null;
         rawLandmarks = null;
@@ -71,6 +66,7 @@ export const createBlazePoseHandler = (
       modelMetadataRef,
       shouldRunDetection,
       currentFps,
+      poseRendererRef?.current || null,
       canvas,
       ctx
     );
@@ -94,7 +90,8 @@ export const createMoveNetHandler = (
   modelMetadataRef,
   frameSkipCounterRef,
   shouldRunDetection,
-  isRunningRef
+  isRunningRef,
+  poseRendererRef = null
 ) => {
   return async (video, canvas, ctx, currentFps) => {
     if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
@@ -102,15 +99,12 @@ export const createMoveNetHandler = (
     }
 
     let rawLandmarks = lastLandmarksRef.current;
-    let timerId = null;
 
     if (shouldRunDetection) {
-      timerId = performanceProfiler.start('modelHandlers.MoveNet.detect');
       // Wait for detection to complete to ensure pose overlay matches current video frame
       // This eliminates lag between video and pose overlay
       try {
         const detectedLandmarks = await poseModelRef.current.detect(video, performance.now());
-        if (timerId) performanceProfiler.end(timerId, { landmarksCount: detectedLandmarks?.length || 0 });
         
         if (!isRunningRef.current) return; // Don't update if stopped
         
@@ -122,7 +116,6 @@ export const createMoveNetHandler = (
           rawLandmarks = null;
         }
       } catch (err) {
-        if (timerId) performanceProfiler.end(timerId, { error: err.message });
         console.error('Error running MoveNet detection:', err);
         if (isRunningRef.current) {
           lastLandmarksRef.current = null;
@@ -144,6 +137,7 @@ export const createMoveNetHandler = (
       modelMetadataRef,
       shouldRunDetection,
       currentFps,
+      poseRendererRef?.current || null,
       canvas,
       ctx
     );
@@ -165,29 +159,41 @@ const processLandmarks = (
   modelMetadataRef,
   shouldRunDetection,
   currentFps,
-  canvas,
-  ctx
+  renderer = null,
+  canvas = null,
+  ctx = null
 ) => {
-  const timerId = performanceProfiler.start('modelHandlers.processLandmarks', { shouldRunDetection });
-  
   if (!rawLandmarks || rawLandmarks.length === 0) {
-    if (timerId) performanceProfiler.end(timerId, { skipped: true });
     return null;
   }
 
-  // Prepare landmarks for drawing and calculations
-  let landmarksForDrawing = rawLandmarks;
+  // Prepare landmarks for calculations
   let landmarksForCalculations = rawLandmarks;
 
-  // Optionally smooth landmarks for drawing
-  if (landmarksForDrawing && SMOOTHING_CONFIG.enabled && 
-      SMOOTHING_CONFIG.smoothLandmarksForDrawing && landmarkSmootherRef.current) {
-    landmarksForDrawing = landmarkSmootherRef.current.smooth(landmarksForDrawing);
-  }
-
   // Always smooth landmarks for angle/orientation calculations
+  // Filter out null landmarks before smoothing (smoother can't handle nulls)
   if (landmarksForCalculations && SMOOTHING_CONFIG.enabled && landmarkSmootherRef.current) {
-    landmarksForCalculations = landmarkSmootherRef.current.smooth(landmarksForCalculations);
+    // Filter out null/undefined landmarks before smoothing
+    const validLandmarks = landmarksForCalculations.filter(l => l !== null && l !== undefined && typeof l === 'object' && typeof l.x === 'number' && typeof l.y === 'number');
+    
+    if (validLandmarks.length > 0) {
+      // Smooth only valid landmarks
+      const smoothedValid = landmarkSmootherRef.current.smooth(validLandmarks);
+      
+      // Reconstruct full array maintaining positions for Holistic (543 landmarks)
+      // For Holistic, we need to map smoothed landmarks back to original positions
+      if (landmarksForCalculations.length === 543) {
+        // Holistic format: pose (0-32) + face (33-500) + leftHand (501-521) + rightHand (522-542)
+        // Only smooth pose landmarks (first 33), keep face/hands as-is or null
+        const smoothedPose = smoothedValid.slice(0, 33);
+        const faceHands = landmarksForCalculations.slice(33);
+        landmarksForCalculations = [...smoothedPose, ...faceHands];
+      } else {
+        // For other models, use smoothed landmarks directly
+        landmarksForCalculations = smoothedValid;
+      }
+    }
+    // If no valid landmarks, keep original (will fail validation later)
   }
 
   let smoothedAngles = lastAnglesRef.current;
@@ -256,46 +262,19 @@ const processLandmarks = (
 
       if (poseData) {
         posePubSub.publish(poseData);
-        // Debug: Log pose data publication for jump detection troubleshooting
-        if (process.env.NODE_ENV === 'development') {
-          const subscriberCount = posePubSub.getSubscriberCount();
-          if (subscriberCount === 0) {
-            console.warn('[modelHandlers] Pose data published but no subscribers (jump detector may not be subscribed)');
+        
+        // Render pose skeleton on canvas if renderer is available
+        if (renderer && canvas && ctx) {
+          try {
+            renderer.render(ctx, poseData, canvas.width, canvas.height);
+          } catch (err) {
+            console.error('Error rendering pose:', err);
           }
-        }
-      } else {
-        // Debug: Log why pose data wasn't created
-        if (process.env.NODE_ENV === 'development') {
-          console.warn('[modelHandlers] Failed to create pose data', {
-            landmarksCount: landmarksToUse?.length || 0,
-            hasAngles: !!smoothedAngles,
-            hasOrientations: !!smoothedOrientations,
-            shouldRunDetection,
-          });
         }
       }
     }
   }
 
-  // Return landmarks for drawing (drawing happens separately in processFrame)
-  if (timerId) performanceProfiler.end(timerId, { hasAngles: !!smoothedAngles, hasOrientations: !!smoothedOrientations });
-  return landmarksForDrawing;
-};
-
-/**
- * Model-specific drawing handler
- * Handles drawing with model-specific optimizations
- */
-export const drawPoseForModel = (landmarks, canvas, ctx, modelType) => {
-  if (!landmarks || landmarks.length === 0) {
-    return;
-  }
-
-  // Apply smoothing if enabled
-  let landmarksForDrawing = landmarks;
-  // Note: Smoothing is handled in processLandmarks, but we can add model-specific smoothing here if needed
-
-  // Draw pose (drawPose automatically detects model type by landmark count)
-  drawPose(landmarksForDrawing, canvas, ctx);
+  return null;
 };
 

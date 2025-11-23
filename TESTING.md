@@ -68,7 +68,6 @@ npm test -- --testPathPattern=utils
    - `src/components/ModelSelector.js`
    - `src/components/AngleDisplay.js`
    - `src/components/StatusDisplay.js`
-   - `src/components/PerformanceProfiler.js`
    - `src/jumpDetection/JumpWidgets.js`
 
 2. **Hooks**
@@ -84,7 +83,6 @@ npm test -- --testPathPattern=utils
    - `src/utils/poseSchema.js`
    - `src/utils/sampleExporter.js`
    - `src/utils/logger.js`
-   - `src/utils/performanceProfiler.js`
 
 5. **Workers**
    - `src/workers/workerManager.js`

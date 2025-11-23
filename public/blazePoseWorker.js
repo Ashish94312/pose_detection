@@ -23,7 +23,7 @@ self.postMessage({
 let poseLandmarker = null;
 let isInitialized = false;
 
-/**
+/** 
  * Initialize the BlazePose model in the worker
  */
 async function initializeModel(config) {
