@@ -222,16 +222,19 @@ export const calculateSegmentOrientation = (p1, p2, minDistance = 0.03) => {
 
 /**
  * Calculate all joint angles from pose landmarks
- * Supports both MoveNet (17 keypoints) and BlazePose (33 keypoints)
+ * Supports MoveNet (17 keypoints), BlazePose (33 keypoints), and Holistic (543 keypoints)
+ * For Holistic, pose landmarks are at indices 0-32 (same as BlazePose)
  * @param {Array} landmarks - Array of pose landmarks
  * @returns {Object} Object containing all calculated angles
  */
 export const calculateAllAngles = (landmarks) => {
-  if (!landmarks || (landmarks.length < 17 && landmarks.length < 33)) {
+  // Support MoveNet (17), BlazePose (33), and Holistic (543)
+  if (!landmarks || (landmarks.length < 17 && landmarks.length < 33 && landmarks.length !== 543)) {
     return null;
   }
   
   // Detect model type based on number of landmarks
+  // For Holistic (543), pose landmarks are at indices 0-32, same as BlazePose
   const isMoveNet = landmarks.length === 17;
   const INDICES = isMoveNet ? MOVENET_LANDMARK_INDICES : BLAZEPOSE_LANDMARK_INDICES;
   
@@ -286,16 +289,19 @@ export const calculateAllAngles = (landmarks) => {
 
 /**
  * Calculate all segment orientations
- * Supports both MoveNet (17 keypoints) and BlazePose (33 keypoints)
+ * Supports MoveNet (17 keypoints), BlazePose (33 keypoints), and Holistic (543 keypoints)
+ * For Holistic, pose landmarks are at indices 0-32 (same as BlazePose)
  * @param {Array} landmarks - Array of pose landmarks
  * @returns {Object} Object containing segment orientations
  */
 export const calculateAllOrientations = (landmarks) => {
-  if (!landmarks || (landmarks.length < 17 && landmarks.length < 33)) {
+  // Support MoveNet (17), BlazePose (33), and Holistic (543)
+  if (!landmarks || (landmarks.length < 17 && landmarks.length < 33 && landmarks.length !== 543)) {
     return null;
   }
   
   // Detect model type based on number of landmarks
+  // For Holistic (543), pose landmarks are at indices 0-32, same as BlazePose
   const isMoveNet = landmarks.length === 17;
   const INDICES = isMoveNet ? MOVENET_LANDMARK_INDICES : BLAZEPOSE_LANDMARK_INDICES;
   

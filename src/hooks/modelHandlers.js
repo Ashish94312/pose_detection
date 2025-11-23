@@ -3,7 +3,7 @@
  * Ensures models don't interfere with each other
  */
 
-import { SMOOTHING_CONFIG } from '../config/poseConfig';
+import { SMOOTHING_CONFIG, getModelHandlerFactory, getModelDrawingHandler } from '../config/poseConfig';
 import { drawPose } from '../utils/poseDrawing';
 import { calculateAllAngles, calculateAllOrientations } from '../utils/poseAngles';
 import { createPoseData } from '../utils/poseSchema';
@@ -13,6 +13,7 @@ import { performanceProfiler } from '../utils/performanceProfiler';
 /**
  * BlazePose-specific inference handler
  * Handles synchronous detection (MediaPipe)
+ * Can be used as a template for other model handlers
  */
 export const createBlazePoseHandler = (
   poseModelRef,
@@ -26,7 +27,8 @@ export const createBlazePoseHandler = (
   setOrientations,
   modelMetadataRef,
   frameSkipCounterRef,
-  shouldRunDetection
+  shouldRunDetection,
+  isRunningRef // Optional, not used by BlazePose but kept for compatibility
 ) => {
   return async (video, canvas, ctx, currentFps) => {
     if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
@@ -78,8 +80,82 @@ export const createBlazePoseHandler = (
 };
 
 /**
+ * Holistic-specific inference handler
+ * Handles asynchronous detection (MediaPipe Holistic)
+ * Similar to MoveNet but for Holistic model
+ */
+export const createHolisticHandler = (
+  poseModelRef,
+  lastLandmarksRef,
+  lastAnglesRef,
+  lastOrientationsRef,
+  angleSmootherRef,
+  orientationSmootherRef,
+  landmarkSmootherRef,
+  setAngles,
+  setOrientations,
+  modelMetadataRef,
+  frameSkipCounterRef,
+  shouldRunDetection,
+  isRunningRef
+) => {
+  return async (video, canvas, ctx, currentFps) => {
+    if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
+      return;
+    }
+
+    let rawLandmarks = lastLandmarksRef.current;
+    let timerId = null;
+
+    if (shouldRunDetection) {
+      timerId = performanceProfiler.start('modelHandlers.Holistic.detect');
+      // Wait for detection to complete to ensure pose overlay matches current video frame
+      try {
+        const detectedLandmarks = await poseModelRef.current.detect(video, performance.now());
+        if (timerId) performanceProfiler.end(timerId, { landmarksCount: detectedLandmarks?.length || 0 });
+        
+        if (!isRunningRef.current) return; // Don't update if stopped
+        
+        if (detectedLandmarks && detectedLandmarks.length > 0) {
+          lastLandmarksRef.current = detectedLandmarks;
+          rawLandmarks = detectedLandmarks; // Use newly detected landmarks
+        } else {
+          lastLandmarksRef.current = null;
+          rawLandmarks = null;
+        }
+      } catch (err) {
+        if (timerId) performanceProfiler.end(timerId, { error: err.message });
+        console.error('Error running Holistic detection:', err);
+        if (isRunningRef.current) {
+          lastLandmarksRef.current = null;
+          rawLandmarks = null;
+        }
+      }
+    }
+
+    // Process and draw with current landmarks (either newly detected or cached)
+    return processLandmarks(
+      rawLandmarks,
+      lastAnglesRef,
+      lastOrientationsRef,
+      angleSmootherRef,
+      orientationSmootherRef,
+      landmarkSmootherRef,
+      setAngles,
+      setOrientations,
+      modelMetadataRef,
+      shouldRunDetection,
+      currentFps,
+      canvas,
+      ctx
+    );
+  };
+};
+
+/**
  * MoveNet-specific inference handler
  * Handles asynchronous detection (TensorFlow.js)
+ * Can be used as a template for other model handlers
  */
 export const createMoveNetHandler = (
   poseModelRef,
@@ -285,17 +361,47 @@ const processLandmarks = (
 /**
  * Model-specific drawing handler
  * Handles drawing with model-specific optimizations
+ * Uses registered drawing handler if available, otherwise falls back to default
  */
 export const drawPoseForModel = (landmarks, canvas, ctx, modelType) => {
   if (!landmarks || landmarks.length === 0) {
     return;
   }
 
-  // Apply smoothing if enabled
-  let landmarksForDrawing = landmarks;
-  // Note: Smoothing is handled in processLandmarks, but we can add model-specific smoothing here if needed
+  // Check if model has a custom drawing handler
+  const customDrawingHandler = getModelDrawingHandler(modelType);
+  if (customDrawingHandler) {
+    customDrawingHandler(landmarks, canvas, ctx);
+    return;
+  }
 
-  // Draw pose (drawPose automatically detects model type by landmark count)
-  drawPose(landmarksForDrawing, canvas, ctx);
+  // Default drawing (drawPose automatically detects model type by landmark count)
+  drawPose(landmarks, canvas, ctx);
+};
+
+/**
+ * Get model-specific handler factory
+ * Returns registered handler factory or default handler based on model type
+ * Handlers are called with all parameters, and they can ignore unused ones
+ */
+export const getHandlerForModel = (modelType) => {
+  // Check if model has a custom handler factory
+  const customHandlerFactory = getModelHandlerFactory(modelType);
+  if (customHandlerFactory) {
+    return customHandlerFactory;
+  }
+
+  // Fall back to default handlers based on model type
+  const normalizedType = modelType?.toLowerCase();
+  if (normalizedType === 'blazepose') {
+    return createBlazePoseHandler;
+  } else if (normalizedType === 'movenet' || normalizedType === 'movenet-lightning') {
+    return createMoveNetHandler;
+  } else if (normalizedType === 'holistic') {
+    return createHolisticHandler;
+  }
+
+  // Default to BlazePose handler
+  return createBlazePoseHandler;
 };
 

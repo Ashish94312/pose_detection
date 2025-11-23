@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { SMOOTHING_CONFIG, PERFORMANCE_CONFIG, getModelConfig, DEFAULT_MODEL } from '../config/poseConfig';
 import { createPoseModel, getModelMetadata } from '../models/poseModelFactory';
 import { AngleSmoother, LandmarkSmoother } from '../utils/smoothing';
-import { createBlazePoseHandler, createMoveNetHandler, drawPoseForModel } from './modelHandlers';
+import { getHandlerForModel, drawPoseForModel } from './modelHandlers';
 import { performanceProfiler } from '../utils/performanceProfiler';
 
 /**
@@ -225,43 +225,33 @@ export const usePoseDetection = (modelType = DEFAULT_MODEL) => {
       // This ensures maximum responsiveness and no missed jumps
       frameSkipCounterRef.current++;
       
-      // Use model-specific handler based on current model type
-      const isBlazePose = currentModelType === 'blazepose';
-
-      if (isBlazePose) {
-        // BlazePose handler (synchronous detection)
-        await createBlazePoseHandler(
-          poseModelRef,
-          lastLandmarksRef,
-          lastAnglesRef,
-          lastOrientationsRef,
-          angleSmootherRef,
-          orientationSmootherRef,
-          landmarkSmootherRef,
-          setAngles,
-          setOrientations,
-          modelMetadataRef,
-          frameSkipCounterRef,
-          shouldRunDetection
-        )(video, canvas, ctx, currentFps);
-      } else {
-        // MoveNet handler (asynchronous detection)
-        await createMoveNetHandler(
-          poseModelRef,
-          lastLandmarksRef,
-          lastAnglesRef,
-          lastOrientationsRef,
-          angleSmootherRef,
-          orientationSmootherRef,
-          landmarkSmootherRef,
-          setAngles,
-          setOrientations,
-          modelMetadataRef,
-          frameSkipCounterRef,
-          shouldRunDetection,
-          isRunningRef
-        )(video, canvas, ctx, currentFps);
-      }
+      // Get model-specific handler factory (supports registered models)
+      const handlerFactory = getHandlerForModel(currentModelType);
+      
+      // Create handler instance with all required parameters
+      // Handler factory should return a function that takes (video, canvas, ctx, currentFps)
+      // Different handlers may need different parameters, so we pass all possible ones
+      const handlerParams = [
+        poseModelRef,
+        lastLandmarksRef,
+        lastAnglesRef,
+        lastOrientationsRef,
+        angleSmootherRef,
+        orientationSmootherRef,
+        landmarkSmootherRef,
+        setAngles,
+        setOrientations,
+        modelMetadataRef,
+        frameSkipCounterRef,
+        shouldRunDetection,
+      ];
+      
+      // MoveNet handler needs isRunningRef, BlazePose doesn't
+      // Handler factory should handle this internally
+      const handler = handlerFactory(...handlerParams, isRunningRef);
+      
+      // Execute handler
+      await handler(video, canvas, ctx, currentFps);
       
       if (timerId) performanceProfiler.end(timerId, { shouldRunDetection });
     } else {

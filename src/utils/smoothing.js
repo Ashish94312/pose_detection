@@ -238,12 +238,18 @@ export class LandmarkSmoother {
       this.smoothedLandmarks = new Array(landmarksLength);
       for (let i = 0; i < landmarksLength; i++) {
         const l = landmarks[i];
-        this.smoothedLandmarks[i] = {
-          x: l.x,
-          y: l.y,
-          z: l.z || 0,
-          visibility: l.visibility
-        };
+        // Handle null landmarks (e.g., undetected face/hand landmarks in Holistic)
+        if (l) {
+          this.smoothedLandmarks[i] = {
+            x: l.x,
+            y: l.y,
+            z: l.z || 0,
+            visibility: l.visibility
+          };
+        } else {
+          // Initialize with null for null landmarks
+          this.smoothedLandmarks[i] = null;
+        }
       }
       return landmarks;
     }
@@ -257,11 +263,29 @@ export class LandmarkSmoother {
       for (let i = 0; i < landmarksLength; i++) {
         const landmark = landmarks[i];
         const prev = this.smoothedLandmarks[i];
+        
+        // Handle null landmarks - if current is null, use previous or return null
+        if (!landmark) {
+          smoothed[i] = prev || null;
+          continue;
+        }
+        
+        // If previous is null but current exists, initialize from current
+        if (!prev) {
+          smoothed[i] = {
+            x: landmark.x,
+            y: landmark.y,
+            z: landmark.z || 0,
+            visibility: landmark.visibility
+          };
+          continue;
+        }
+        
         smoothed[i] = {
           x: this.getKalmanFilter(i, 'x').update(landmark.x),
           y: this.getKalmanFilter(i, 'y').update(landmark.y),
           z: this.getKalmanFilter(i, 'z').update(landmark.z || 0),
-          visibility: landmark.visibility || prev.visibility
+          visibility: landmark.visibility !== undefined ? landmark.visibility : prev.visibility
         };
       }
     } else {
@@ -269,13 +293,31 @@ export class LandmarkSmoother {
       for (let i = 0; i < landmarksLength; i++) {
         const landmark = landmarks[i];
         const prev = this.smoothedLandmarks[i];
+        
+        // Handle null landmarks - if current is null, use previous or return null
+        if (!landmark) {
+          smoothed[i] = prev || null;
+          continue;
+        }
+        
+        // If previous is null but current exists, initialize from current
+        if (!prev) {
+          smoothed[i] = {
+            x: landmark.x,
+            y: landmark.y,
+            z: landmark.z || 0,
+            visibility: landmark.visibility
+          };
+          continue;
+        }
+        
         const prevZ = prev.z || 0;
         const landmarkZ = landmark.z || 0;
         smoothed[i] = {
           x: this.alpha * landmark.x + oneMinusAlpha * prev.x,
           y: this.alpha * landmark.y + oneMinusAlpha * prev.y,
           z: this.alpha * landmarkZ + oneMinusAlpha * prevZ,
-          visibility: landmark.visibility || prev.visibility
+          visibility: landmark.visibility !== undefined ? landmark.visibility : prev.visibility
         };
       }
     }

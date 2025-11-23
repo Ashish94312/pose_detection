@@ -228,13 +228,23 @@ class JumpDetector {
     const leftAnkle = joints.leftAnkle;
     const rightAnkle = joints.rightAnkle;
     
-    if (!leftAnkle || !rightAnkle) return null;
+    if (!leftAnkle || !rightAnkle) {
+      if (process.env.NODE_ENV === 'development') {
+        console.warn('[JumpDetector] Missing ankle joints', {
+          hasLeftAnkle: !!leftAnkle,
+          hasRightAnkle: !!rightAnkle,
+        });
+      }
+      return null;
+    }
     
     const leftVisibility = leftAnkle.visibility !== undefined ? leftAnkle.visibility : 1.0;
     const rightVisibility = rightAnkle.visibility !== undefined ? rightAnkle.visibility : 1.0;
     
+    // Use lower threshold for MoveNet and Holistic (they may have lower confidence scores)
     const isLikelyMoveNet = leftVisibility < 0.7 && rightVisibility < 0.7;
-    const visibilityThreshold = isLikelyMoveNet ? 0.25 : 0.5;
+    // For Holistic, use lower threshold (0.3) similar to MoveNet
+    const visibilityThreshold = isLikelyMoveNet ? 0.25 : 0.3;
     const leftVisible = leftAnkle.visible && leftVisibility >= visibilityThreshold;
     const rightVisible = rightAnkle.visible && rightVisibility >= visibilityThreshold;
     
