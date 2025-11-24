@@ -61,7 +61,7 @@ const HAND_CONNECTIONS = [
 // Holistic connections (543 landmarks: 33 pose + 468 face + 21 left hand + 21 right hand)
 // Structure: pose[0-32], face[33-500], leftHand[501-521], rightHand[522-542]
 const HOLISTIC_CONNECTIONS = [
-  // Pose connections (indices 0-32) - same as BlazePose (no finger connections)
+  // Pose connections (indices 0-32) - same as BlazePose (with finger connections)
   [10, 9], [9, 0], [0, 1], [1, 2], [2, 3], [3, 7],
   [0, 4], [4, 5], [5, 6], [6, 8],
   [12, 11], // Connect shoulders
@@ -110,22 +110,24 @@ export const DRAWING_STYLES = {
   landmarkStrokeWidth: SKETCH_CONFIG.landmarkStrokeWidth || 1,
 };
 
-// BlazePose/Holistic pose finger landmark indices (to be skipped in drawing)
+// BlazePose/Holistic pose finger landmark indices
 // Left: 17 (pinky), 19 (index), 21 (thumb)
 // Right: 18 (pinky), 20 (index), 22 (thumb)
 const POSE_FINGER_INDICES = [17, 18, 19, 20, 21, 22];
 
 /**
- * Check if a landmark index should be skipped (pose finger landmarks)
+ * Check if a landmark index should be skipped
+ * Currently, we show all landmarks including fingers
  * @param {number} index - Landmark index
  * @param {number} landmarkCount - Total number of landmarks
  * @returns {boolean} True if landmark should be skipped
  */
 const shouldSkipLandmark = (index, landmarkCount) => {
-  // For BlazePose (33 landmarks) and Holistic pose section (0-32), skip finger landmarks
-  if (landmarkCount === 33 || (landmarkCount === 543 && index < 33)) {
-    return POSE_FINGER_INDICES.includes(index);
-  }
+  // Show all landmarks including fingers
+  // If you want to hide fingers, uncomment the line below:
+  // if (landmarkCount === 33 || (landmarkCount === 543 && index < 33)) {
+  //   return POSE_FINGER_INDICES.includes(index);
+  // }
   return false;
 };
 

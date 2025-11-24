@@ -3,7 +3,7 @@
  * This file initializes the default models (BlazePose and MoveNet)
  */
 
-import { registerModel, BLAZEPOSE_CONFIG, MOVENET_CONFIG, MEDIAPIPE_HOLISTIC_CONFIG } from '../config/poseConfig';
+import { registerModel, BLAZEPOSE_CONFIG, MOVENET_CONFIG, MEDIAPIPE_HOLISTIC_CONFIG, BLAZEPOSE_LITE } from '../config/poseConfig';
 import { BlazePoseModel, MoveNetModel, HolisticModel } from './poseModelFactory';
 import { createBlazePoseHandler, createMoveNetHandler, createHolisticHandler } from '../hooks/modelHandlers';
 
@@ -29,6 +29,17 @@ registerModel('movenet', MOVENET_CONFIG, {
   hasWorldLandmarks: false,
   description: 'Fast 2D pose estimation with 17 keypoints',
 }, MoveNetModel, createMoveNetHandler);
+
+
+// Register BlazePose Lite with handler factory (using MediaPipe task file)
+registerModel('blazepose_lite', BLAZEPOSE_LITE, {
+  name: 'BlazePose Lite',
+  provider: 'MediaPipe',
+  keypoints: 33,
+  has3D: true,
+  hasWorldLandmarks: true,
+  description: 'Lightweight 3D pose estimation with 33 keypoints',
+}, BlazePoseModel, createBlazePoseHandler);
 
 // Register MediaPipe Holistic with handler factory
 registerModel('holistic', MEDIAPIPE_HOLISTIC_CONFIG, {

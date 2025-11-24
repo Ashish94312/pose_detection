@@ -226,8 +226,93 @@ export const createMoveNetHandler = (
   };
 };
 
+export const createBlazePoseLiteHandler = (
+  poseModelRef,
+  lastLandmarksRef,
+  lastAnglesRef,
+  lastOrientationsRef,
+  angleSmootherRef,
+  orientationSmootherRef,
+  landmarkSmootherRef,
+  setAngles,
+  setOrientations,
+  modelMetadataRef,
+  frameSkipCounterRef,
+  shouldRunDetection,
+  isRunningRef
+) => {
+  return async (video, canvas, ctx, currentFps) => {
+    if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
+      return;
+    }
+
+    let rawLandmarks = lastLandmarksRef.current;
+    let timerId = null;
+
+    if (shouldRunDetection) {
+      timerId = performanceProfiler.start('modelHandlers.BlazePoseLite.detect');
+      // Wait for detection to complete to ensure pose overlay matches current video frame
+      // This eliminates lag between video and pose overlay
+      try {
+        const detectedLandmarks = await poseModelRef.current.detect(video, performance.now());
+        if (timerId) performanceProfiler.end(timerId, { landmarksCount: detectedLandmarks?.length || 0 });
+        
+        if (!isRunningRef.current) return; // Don't update if stopped
+        
+        if (detectedLandmarks && detectedLandmarks.length > 0) {
+          lastLandmarksRef.current = detectedLandmarks;
+          rawLandmarks = detectedLandmarks; // Use newly detected landmarks
+        } else {
+          lastLandmarksRef.current = null;
+          rawLandmarks = null;
+        }
+      } catch (err) {
+        if (timerId) performanceProfiler.end(timerId, { error: err.message });
+        console.error('Error running BlazePose Lite detection:', err);
+        if (isRunningRef.current) {
+          lastLandmarksRef.current = null;
+          rawLandmarks = null;
+        }
+      }
+    }
+
+    // Process and draw with current landmarks (either newly detected or cached)
+    return processLandmarks(
+      rawLandmarks,
+      lastAnglesRef,
+      lastOrientationsRef,
+      angleSmootherRef,
+      orientationSmootherRef,
+      landmarkSmootherRef,
+      setAngles,
+      setOrientations,
+      modelMetadataRef,
+      shouldRunDetection,
+      currentFps,
+      canvas,
+      ctx
+    );
+  };
+};
+
 /**
  * Common landmark processing logic (shared between models)
+  return processLandmarks(
+    rawLandmarks,
+    lastAnglesRef,
+    lastOrientationsRef,
+    angleSmootherRef,
+    orientationSmootherRef,
+    landmarkSmootherRef,
+    setAngles,
+    setOrientations,
+    modelMetadataRef,
+    shouldRunDetection,
+    currentFps,
+    canvas,
+    ctx
+  );
+};
  */
 const processLandmarks = (
   rawLandmarks,
@@ -273,6 +358,26 @@ const processLandmarks = (
   if (shouldRunDetection) {
     const rawAngles = calculateAllAngles(landmarksForCalculations);
     const calculatedOrientations = calculateAllOrientations(landmarksForCalculations);
+
+    // Debug logging for angle calculation issues
+    if (process.env.NODE_ENV === 'development') {
+      if (!rawAngles && landmarksForCalculations && landmarksForCalculations.length > 0) {
+        // Check why angles might be null
+        const sampleLandmark = landmarksForCalculations[11]; // Left shoulder
+        if (sampleLandmark) {
+          console.warn('[modelHandlers] Angles calculation returned null', {
+            landmarksCount: landmarksForCalculations.length,
+            sampleLandmark: {
+              x: sampleLandmark.x,
+              y: sampleLandmark.y,
+              z: sampleLandmark.z,
+              visibility: sampleLandmark.visibility,
+              isNormalized: sampleLandmark.x <= 1.0 && sampleLandmark.y <= 1.0,
+            },
+          });
+        }
+      }
+    }
 
     // Apply angle smoothing
     smoothedAngles = rawAngles;

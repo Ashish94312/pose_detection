@@ -167,6 +167,20 @@ export const MOVENET_CONFIG = {
   minKeypointScore: 0.3,
 };
 
+
+export const BLAZEPOSE_LITE = {
+  modelType: 'blazepose_lite',
+  modelAssetPath: '/models/pose_landmarker_lite.task',
+  wasmPath: '/wasm',
+  delegate: 'GPU',
+  runningMode: 'VIDEO',
+  numPoses: 1,
+  minPoseDetectionConfidence: 0.5,
+  minPosePresenceConfidence: 0.5,
+  minTrackingConfidence: 0.5,
+  useWorker: false,
+};
+
 // MediaPipe Holistic Configuration
 export const MEDIAPIPE_HOLISTIC_CONFIG = {
   modelType: 'holistic',
