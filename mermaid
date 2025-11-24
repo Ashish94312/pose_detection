@@ -1,3 +1,94 @@
+%% ===================================================================
+%% SYSTEM ARCHITECTURE DIAGRAM
+%% ===================================================================
+
+graph TB
+    %% Entry Point
+    App[App.js<br/>Main React Component]
+    
+    %% Hooks Layer
+    App -->|uses| usePoseDetection[usePoseDetection Hook<br/>Model Management & Inference Loop]
+    App -->|uses| useVideoStream[useVideoStream Hook<br/>Camera Stream Management]
+    
+    %% Video Stream Flow
+    useVideoStream -->|provides| videoRef[Video Element<br/>Camera Feed]
+    videoRef -->|feeds| usePoseDetection
+    
+    %% Model Registry & Factory
+    usePoseDetection -->|queries| poseConfig[poseConfig.js<br/>Model Registry<br/>- registerModel<br/>- getModelConfig<br/>- getModelMetadata<br/>- getModelClass<br/>- getModelHandlerFactory]
+    usePoseDetection -->|creates| poseModelFactory[poseModelFactory.js<br/>- BasePoseModel<br/>- createPoseModel<br/>- BlazePoseModel<br/>- MoveNetModel<br/>- HolisticModel<br/>- BlazePoseFaceModel<br/>- BlazePoseLiteModel]
+    
+    %% Model Registration
+    registerDefaultModels[registerDefaultModels.js<br/>Registers Default Models] -->|registers| poseConfig
+    
+    %% Handler System
+    usePoseDetection -->|gets| modelHandlers[modelHandlers.js<br/>- getHandlerForModel<br/>- createBlazePoseHandler<br/>- createMoveNetHandler<br/>- createHolisticHandler<br/>- createBlazePoseFaceHandler<br/>- createBlazePoseLiteHandler]
+    modelHandlers -->|uses| processLandmarks[processLandmarks<br/>Common Processing Logic]
+    
+    %% Model-Specific Handlers
+    processLandmarks -->|calls| smoothing[smoothing.js<br/>- AngleSmoother<br/>- LandmarkSmoother<br/>Kalman/EMA Smoothing]
+    processLandmarks -->|calls| poseAngles[poseAngles.js<br/>- calculateAllAngles<br/>- calculateAllOrientations]
+    processLandmarks -->|calls| poseSchema[poseSchema.js<br/>- createPoseData<br/>Standardized Format]
+    processLandmarks -->|publishes| pubsub[pubsub.js<br/>posePubSub<br/>Pub/Sub System]
+    
+    %% Drawing System
+    usePoseDetection -->|calls| drawPoseForModel[drawPoseForModel<br/>Model-Specific Drawing]
+    drawPoseForModel -->|uses| poseDrawing[poseDrawing.js<br/>- drawPose<br/>- drawSkeleton<br/>- drawKeypoints]
+    
+    %% Jump Detection
+    pubsub -->|subscribes| jumpDetector[jumpDetector.js<br/>JumpDetector<br/>FSM: GROUNDED → TAKEOFF →<br/>AIRBORNE → LANDING]
+    jumpDetector -->|updates| JumpWidgets[JumpWidgets.js<br/>UI Component]
+    
+    %% UI Components
+    App -->|renders| ModelSelector[ModelSelector<br/>Lists Registered Models]
+    App -->|renders| VideoCanvas[VideoCanvas<br/>Displays Video + Pose Overlay]
+    App -->|renders| AngleDisplay[AngleDisplay<br/>Shows Calculated Angles]
+    App -->|renders| JumpWidgets
+    App -->|renders| StatusDisplay[StatusDisplay<br/>Model Status & FPS]
+    App -->|renders| Controls[Controls<br/>Start/Stop Buttons]
+    App -->|renders| ResolutionSelector[ResolutionSelector<br/>Video Resolution]
+    App -->|renders| PerformanceProfiler[PerformanceProfiler<br/>Performance Metrics]
+    App -->|renders| Info[Info<br/>Help & Documentation]
+    
+    %% Model Registry Queries
+    ModelSelector -->|queries| poseConfig
+    
+    %% Data Flow
+    poseModelFactory -->|loads| modelFiles[Model Files<br/>- .task files MediaPipe<br/>- .tflite files<br/>- .json files TensorFlow<br/>- .wasm files]
+    
+    %% Inference Loop
+    usePoseDetection -->|runs| inferenceLoop[Inference Loop<br/>requestAnimationFrame<br/>- Process video frame<br/>- Run model detection<br/>- Draw pose overlay]
+    inferenceLoop -->|uses| modelHandlers
+    inferenceLoop -->|draws on| canvas[Canvas Element<br/>Pose Overlay]
+    
+    %% Workers (Optional)
+    poseModelFactory -.->|optional| workerManager[workerManager.js<br/>BlazePoseWorkerManager<br/>Web Worker Support]
+    
+    %% Styling
+    classDef entryPoint fill:#e1f5ff,stroke:#01579b,stroke-width:3px
+    classDef hook fill:#f3e5f5,stroke:#4a148c,stroke-width:2px
+    classDef registry fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    classDef factory fill:#e8f5e9,stroke:#1b5e20,stroke-width:2px
+    classDef handler fill:#fce4ec,stroke:#880e4f,stroke-width:2px
+    classDef util fill:#e0f2f1,stroke:#004d40,stroke-width:2px
+    classDef component fill:#fff9c4,stroke:#f57f17,stroke-width:2px
+    classDef data fill:#f1f8e9,stroke:#33691e,stroke-width:2px
+    classDef feature fill:#ede7f6,stroke:#311b92,stroke-width:2px
+    
+    class App entryPoint
+    class usePoseDetection,useVideoStream hook
+    class poseConfig,registerDefaultModels registry
+    class poseModelFactory,modelFiles factory
+    class modelHandlers,processLandmarks,drawPoseForModel handler
+    class smoothing,poseAngles,poseSchema,pubsub,poseDrawing util
+    class ModelSelector,VideoCanvas,AngleDisplay,JumpWidgets,StatusDisplay,Controls,ResolutionSelector,PerformanceProfiler,Info component
+    class videoRef,canvas,inferenceLoop data
+    class jumpDetector feature
+
+%% ===================================================================
+%% DETAILED FLOW DIAGRAM
+%% ===================================================================
+
 flowchart TD
 
 %% ===================================================================

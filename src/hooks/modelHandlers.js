@@ -15,6 +15,72 @@ import { performanceProfiler } from '../utils/performanceProfiler';
  * Handles synchronous detection (MediaPipe)
  * Can be used as a template for other model handlers
  */
+
+export const createBlazePoseFaceHandler = (
+  poseModelRef,
+  lastLandmarksRef,
+  lastAnglesRef,
+  lastOrientationsRef,
+  angleSmootherRef,
+  orientationSmootherRef,
+  landmarkSmootherRef,
+  setAngles,
+  setOrientations,
+  modelMetadataRef,
+  frameSkipCounterRef,
+  shouldRunDetection,
+  isRunningRef
+) => {
+  return async (video, canvas, ctx, currentFps) => {
+    if (!poseModelRef.current || !video || video.readyState !== video.HAVE_ENOUGH_DATA) {
+      return;
+    }
+
+    let rawLandmarks = null;
+    let timerId = null;
+
+    if (shouldRunDetection) {
+      timerId = performanceProfiler.start('modelHandlers.BlazePoseFace.detect');
+
+      try {
+        rawLandmarks = await poseModelRef.current.detect(video, performance.now());
+        if (timerId) performanceProfiler.end(timerId, { landmarksCount: rawLandmarks?.length || 0 });
+
+        if (rawLandmarks && rawLandmarks.length > 0) {
+          lastLandmarksRef.current = rawLandmarks;
+        } else {
+          lastLandmarksRef.current = null;
+        }
+      } catch (err) {
+        if (timerId) performanceProfiler.end(timerId, { error: err.message });
+        console.error('Error running BlazePoseFace detection:', err);
+        lastLandmarksRef.current = null;
+        rawLandmarks = null;
+      }
+    } else {
+      // Use cached landmarks on skipped frames
+      rawLandmarks = lastLandmarksRef.current;
+    }
+
+    return processLandmarks(
+      rawLandmarks,
+      lastAnglesRef,
+      lastOrientationsRef,
+      angleSmootherRef,
+      orientationSmootherRef,
+      landmarkSmootherRef,
+      setAngles,
+      setOrientations,
+    );
+  };
+};
+
+
+
+
+
+
+
 export const createBlazePoseHandler = (
   poseModelRef,
   lastLandmarksRef,
@@ -504,6 +570,9 @@ export const getHandlerForModel = (modelType) => {
     return createMoveNetHandler;
   } else if (normalizedType === 'holistic') {
     return createHolisticHandler;
+  }
+  else if (normalizedType === 'blazepose_face') {
+    return createBlazePoseFaceHandler;
   }
 
   // Default to BlazePose handler

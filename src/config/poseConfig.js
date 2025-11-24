@@ -1,6 +1,8 @@
 // Multi-Model Pose Detection Configuration
 // Extensible model registry system - add as many models as you want!
 
+import { model } from "@tensorflow/tfjs";
+
 /**
  * Model Registry - Central registry for all pose detection models
  * To add a new model, simply call registerModel() with the model configuration
@@ -179,6 +181,13 @@ export const BLAZEPOSE_LITE = {
   minPosePresenceConfidence: 0.5,
   minTrackingConfidence: 0.5,
   useWorker: false,
+};
+
+export const BLAZEPOSE_FACE_CONFIG = {
+  modelType: 'blazepose_face',
+  blazeFacePath: '/models/blaze_face', // Path to blaze_face directory for WASM and assets
+  // BlazeFace only supports: modelSelection (0=short-range, 1=full-range) and minDetectionConfidence
+  // These options are set directly in the model class, not via config
 };
 
 // MediaPipe Holistic Configuration

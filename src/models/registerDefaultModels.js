@@ -3,9 +3,9 @@
  * This file initializes the default models (BlazePose and MoveNet)
  */
 
-import { registerModel, BLAZEPOSE_CONFIG, MOVENET_CONFIG, MEDIAPIPE_HOLISTIC_CONFIG, BLAZEPOSE_LITE } from '../config/poseConfig';
-import { BlazePoseModel, MoveNetModel, HolisticModel } from './poseModelFactory';
-import { createBlazePoseHandler, createMoveNetHandler, createHolisticHandler } from '../hooks/modelHandlers';
+import { registerModel, BLAZEPOSE_CONFIG, MOVENET_CONFIG, MEDIAPIPE_HOLISTIC_CONFIG, BLAZEPOSE_LITE, BLAZEPOSE_FACE_CONFIG } from '../config/poseConfig';
+import { BlazePoseModel, MoveNetModel, HolisticModel, BlazePoseFaceModel } from './poseModelFactory';
+import { createBlazePoseHandler, createMoveNetHandler, createHolisticHandler, createBlazePoseFaceHandler } from '../hooks/modelHandlers';
 
 // Import this file to register default models
 // This ensures models are registered when the module loads
@@ -51,3 +51,12 @@ registerModel('holistic', MEDIAPIPE_HOLISTIC_CONFIG, {
   description: 'Complete body, face, and hand detection with 543 landmarks',
 }, HolisticModel, createHolisticHandler);
 
+
+registerModel('blazepose_face', BLAZEPOSE_FACE_CONFIG, {
+  name: 'BlazeFace',
+  provider: 'MediaPipe',
+  keypoints: 6, // BlazeFace returns 6 face landmarks (not 468 - that's Face Mesh)
+  has3D: true,
+  hasWorldLandmarks: false,
+  description: 'Face detection with 6 key landmarks',
+}, BlazePoseFaceModel, createBlazePoseFaceHandler);

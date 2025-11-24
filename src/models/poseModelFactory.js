@@ -5,6 +5,7 @@
 
 import { PoseLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import * as tf from '@tensorflow/tfjs';
+// import * as tflite from '@tensorflow/tfjs-tflite';
 import { BlazePoseWorkerManager } from '../workers/workerManager';
 import { 
   getModelConfig, 
@@ -446,6 +447,403 @@ export class HolisticModel extends BasePoseModel {
     this.detectionReject = null;
   }
 }
+
+
+
+export class BlazePoseFaceModel extends BasePoseModel {
+  constructor(config) {
+    super(config);
+
+    this.pendingDetection = null;
+    this.detectionResolve = null;
+    this.detectionReject = null;
+  }
+
+  async load() {
+    // Get blazeFacePath from config, default to /models/blaze_face
+    const blazeFacePath = this.config.blazeFacePath || '/models/blaze_face';
+    const scriptSrc = `${blazeFacePath}/face_detection.js`;
+
+    // STEP 1: Load MediaPipe JS
+    await new Promise((resolve, reject) => {
+      if (window.FaceDetection) return resolve();
+
+      const script = document.createElement("script");
+      script.src = scriptSrc;
+      script.onload = () => {
+        if (window.FaceDetection) resolve();
+        else reject(new Error("FaceDetection global class NOT found."));
+      };
+      script.onerror = () => reject(new Error(`Failed to load ${scriptSrc}`));
+      document.head.appendChild(script);
+    });
+
+    console.log("[BlazeFace] face_detection.js loaded");
+
+    // STEP 2: Pre-load model files that MediaPipe's WASM will request directly
+    // MediaPipe's WASM module makes direct file system calls that bypass locateFile
+    // We need to pre-load and override these files using the internal Solution object
+    const modelFiles = {
+      'face_detection_short_range.tflite': `${blazeFacePath}/face_detection_short_range.tflite`,
+      'face_detection_full_range_sparse.tflite': `${blazeFacePath}/face_detection_full_range.tflite`,
+      'face_detection_short.binarypb': `${blazeFacePath}/face_detection_short.binarypb`,
+      'face_detection_full.binarypb': `${blazeFacePath}/face_detection_full.binarypb`,
+    };
+
+    // Pre-load all model files
+    const loadedFiles = {};
+    for (const [fileName, filePath] of Object.entries(modelFiles)) {
+      try {
+        const response = await fetch(filePath);
+        if (response.ok) {
+          const arrayBuffer = await response.arrayBuffer();
+          const mediapipePath = `third_party/mediapipe/modules/face_detection/${fileName}`;
+          loadedFiles[mediapipePath] = arrayBuffer;
+          console.log(`[BlazeFace] Pre-loaded: ${fileName} -> ${mediapipePath}`);
+        } else {
+          console.warn(`[BlazeFace] Failed to load ${filePath}: ${response.status}`);
+        }
+      } catch (err) {
+        console.warn(`[BlazeFace] Error loading ${filePath}:`, err);
+      }
+    }
+
+    // STEP 3: Initialize detector with locateFile
+    const detector = new window.FaceDetection({
+      locateFile: (file, prefix) => {
+        // Log file requests for debugging
+        console.log('[BlazeFace] locateFile requested:', file, 'prefix:', prefix);
+
+        // If file already starts with blazeFacePath, return as-is
+        if (file.startsWith(blazeFacePath)) {
+          return file;
+        }
+
+        // If file is an absolute URL (http/https), return as-is
+        if (file.startsWith('http://') || file.startsWith('https://')) {
+          return file;
+        }
+
+        // CRITICAL: Handle MediaPipe's internal path: third_party/mediapipe/modules/face_detection/filename
+        // This is the path MediaPipe's WASM module uses internally
+        // Extract filename and resolve to our blaze_face directory
+        if (file.includes('third_party/mediapipe/modules/face_detection/')) {
+          const fileName = file.split('/').pop();
+          const resolvedPath = `${blazeFacePath}/${fileName}`;
+          console.log('[BlazeFace] Resolved MediaPipe internal path:', resolvedPath, 'from:', file);
+          return resolvedPath;
+        }
+
+        // Remove any leading slashes, dots, or path separators
+        let cleanFile = file.replace(/^\/+/, '').replace(/^\.\//, '').replace(/^\.\.\//, '');
+
+        // Extract just the filename if there's a path
+        const fileName = cleanFile.split('/').pop();
+
+        // Check if file is a MediaPipe BlazeFace asset
+        const isBlazeFaceAsset = 
+          file.includes('face_detection') || 
+          file.includes('blaze_face') ||
+          file.includes('wasm') || 
+          file.includes('mediapipe') ||
+          file.endsWith('.data') || 
+          file.endsWith('.binarypb') ||
+          file.endsWith('.tflite') ||
+          file.endsWith('.bin') ||
+          fileName.includes('face_detection') ||
+          fileName.includes('blaze_face') ||
+          fileName.includes('wasm');
+
+        if (isBlazeFaceAsset) {
+          // Use the filename directly (files should be in the blaze_face directory root)
+          const resolvedPath = `${blazeFacePath}/${fileName}`;
+          console.log('[BlazeFace] Resolved path:', resolvedPath, 'from:', file);
+          return resolvedPath;
+        }
+
+        // For other files, return as-is (might be relative paths or absolute URLs)
+        return file;
+      }
+    });
+
+    // STEP 4: Override files using the internal Solution object (detector.g)
+    // This must be done before initialize() is called
+    if (detector.g && typeof detector.g.overrideFile === 'function') {
+      for (const [mediapipePath, fileData] of Object.entries(loadedFiles)) {
+        if (fileData) {
+          detector.g.overrideFile(mediapipePath, fileData);
+          console.log(`[BlazeFace] Overrode file via Solution.overrideFile: ${mediapipePath}`);
+        }
+      }
+    } else {
+      console.warn('[BlazeFace] detector.g.overrideFile not available, files may not load correctly');
+    }
+
+    // Supported BlazeFace options
+    detector.setOptions({
+      modelSelection: 0,  // short-range
+      minDetectionConfidence: 0.5,
+    });
+
+    detector.onResults((results) => {
+      if (this.detectionResolve) {
+        const faceLandmarks = this.extractLandmarks(results);
+
+        this.detectionResolve(faceLandmarks);
+        this.pendingDetection = null;
+        this.detectionResolve = null;
+        this.detectionReject = null;
+      }
+    });
+
+    // Init
+    try {
+      console.log("[BlazeFace] Initializing model...");
+      await detector.initialize();
+      console.log("[BlazeFace] Model initialized.");
+    } catch (err) {
+      console.error("[BlazeFace] Init failed:", err);
+      throw err;
+    }
+
+    this.model = detector;
+    this.isLoaded = true;
+    return true;
+  }
+
+  extractLandmarks(results) {
+    if (!results?.detections?.length) return [];
+    const det = results.detections[0];
+    if (!det.landmarks) return [];
+
+    return det.landmarks.map((lm) => ({
+      x: lm.x,
+      y: lm.y,
+      z: lm.z || 0,
+      visibility: 1,
+    }));
+  }
+
+  async detect(video) {
+    if (!this.model || !video || video.readyState !== video.HAVE_ENOUGH_DATA)
+      return null;
+
+    if (this.pendingDetection) {
+      try {
+        return await this.pendingDetection;
+      } catch {
+        return null;
+      }
+    }
+
+    this.pendingDetection = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingDetection = null;
+        reject(new Error("Face detection timeout"));
+      }, 3000);
+
+      this.detectionResolve = (res) => { clearTimeout(timeout); resolve(res); };
+      this.detectionReject = (err) => { clearTimeout(timeout); reject(err); };
+
+      this.model.send({ image: video }).catch((err) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+
+    return this.pendingDetection;
+  }
+
+  dispose() {
+    if (this.model) this.model.close().catch(console.error);
+    this.model = null;
+    this.pendingDetection = null;
+    this.detectionResolve = null;
+    this.detectionReject = null;
+  }
+}
+
+
+// export class BlazePoseFaceModel extends BasePoseModel {
+//   constructor(config) {
+//     super(config);
+
+//     this.pendingDetection = null;
+//     this.detectionResolve = null;
+//     this.detectionReject = null;
+//   }
+
+//   async load() {
+//     const scriptSrc = "/face_detection.js"; // moved to public/
+
+//     // STEP 1 → Load face_detection.js dynamically
+//     await new Promise((resolve, reject) => {
+//       if (window.FaceDetection) return resolve();
+
+//       const script = document.createElement("script");
+//       script.src = scriptSrc;
+//       script.onload = () => {
+//         if (window.FaceDetection) resolve();
+//         else reject(new Error("FaceDetection global class NOT found."));
+//       };
+//       script.onerror = () => reject(new Error("Failed to load face_detection.js"));
+//       document.head.appendChild(script);
+//     });
+
+//     console.log("[BlazeFace] Script loaded. Initializing…");
+
+//     // STEP 2 → Initialize MediaPipe face detector
+//     const detector = new window.FaceDetection({
+//       locateFile: (file, prefix) => {
+
+//         // Log ALL file requests for debugging
+//         console.log('[BlazeFace] locateFile requested:', file, 'prefix:', prefix);
+        
+//         // If file already starts with /, check if it's a third_party path
+//         if (file.startsWith('/')) {
+//           if (file.includes('third_party/mediapipe/modules/face_detection/')) {
+//             console.log('[BlazeFace] Already absolute third_party path:', file);
+//             return file;
+//           }
+//           // Other absolute paths - return as-is
+//           return file;
+//         }
+        
+//         // If file is an absolute URL (http/https), return as-is
+//         if (file.startsWith('http://') || file.startsWith('https://')) {
+//           return file;
+//         }
+        
+//         // Handle MediaPipe internal path pattern: third_party/mediapipe/modules/face_detection/filename
+//         // This can come with or without leading slash
+//         if (file.includes('third_party/mediapipe/modules/face_detection/')) {
+//           // Ensure it starts with / for web server
+//           const resolvedPath = `/${file}`;
+//           console.log('[BlazeFace] Resolved MediaPipe internal path:', resolvedPath, 'from:', file);
+//           return resolvedPath;
+//         }
+        
+//         // Handle model files (tflite) and graph files (binarypb) that MediaPipe requests
+//         // These need to be mapped to the third_party directory
+//         if (file.endsWith('.tflite') || file.endsWith('.binarypb')) {
+//           // Check if it's a face detection file
+//           if (file.includes('face_detection')) {
+//             // Extract just the filename if there's a path
+//             const fileName = file.split('/').pop();
+//             const resolvedPath = `/third_party/mediapipe/modules/face_detection/${fileName}`;
+//             console.log('[BlazeFace] Resolved model/graph file:', resolvedPath, 'from:', file);
+//             return resolvedPath;
+//           }
+//         }
+        
+//         // All other files (WASM, JS) are served from public root, so prepend /
+//         const resolvedPath = `/${file}`;
+//         console.log('[BlazeFace] Resolved to public root:', resolvedPath, 'from:', file);
+        
+//         return resolvedPath;
+//       }
+//     });
+
+//     // Set BlazeFace options (CORRECT - only these options are supported)
+//     detector.setOptions({
+//       modelSelection: 0,  // 0 = short-range, 1 = full-range
+//       minDetectionConfidence: 0.5,
+//     });
+
+//     detector.onResults((results) => {
+//       if (this.detectionResolve) {
+//         const faceLandmarks = this.extractLandmarks(results);
+//         this.detectionResolve(faceLandmarks);
+
+//         this.pendingDetection = null;
+//         this.detectionResolve = null;
+//         this.detectionReject = null;
+//       }
+//     });
+
+//     try {
+//       console.log("[BlazeFace] Starting initialization...");
+//       await detector.initialize();
+//       console.log("[BlazeFace] Model initialized successfully.");
+//     } catch (err) {
+//       console.error("[BlazeFace] Initialization failed:", err);
+//       console.error("[BlazeFace] Error details:", {
+//         message: err.message,
+//         stack: err.stack,
+//       });
+//       throw err;
+//     }
+
+//     this.model = detector;
+//     this.isLoaded = true;
+//     return true;
+//   }
+
+//   extractLandmarks(results) {
+//     if (!results?.detections?.length) return [];
+
+//     const det = results.detections[0];
+//     if (!det.landmarks) return [];
+
+//     return det.landmarks.map((lm) => ({
+//       x: lm.x,
+//       y: lm.y,
+//       z: lm.z || 0,
+//       visibility: 1.0,
+//     }));
+//   }
+
+//   async detect(video) {
+//     if (!this.model || !video || video.readyState !== video.HAVE_ENOUGH_DATA)
+//       return null;
+
+//     if (this.pendingDetection) {
+//       try {
+//         return await this.pendingDetection;
+//       } catch {
+//         return null;
+//       }
+//     }
+
+//     this.pendingDetection = new Promise((resolve, reject) => {
+//       const timeout = setTimeout(() => {
+//         this.pendingDetection = null;
+//         reject(new Error("Face detection timeout"));
+//       }, 3000);
+
+//       this.detectionResolve = (res) => {
+//         clearTimeout(timeout);
+//         resolve(res);
+//       };
+
+//       this.detectionReject = (err) => {
+//         clearTimeout(timeout);
+//         reject(err);
+//       };
+
+//       this.model.send({ image: video }).catch((err) => {
+//         clearTimeout(timeout);
+//         reject(err);
+//       });
+//     });
+
+//     return this.pendingDetection;
+//   }
+
+//   dispose() {
+//     if (this.model) {
+//       this.model.close().catch(console.error);
+//     }
+
+//     this.model = null;
+//     this.pendingDetection = null;
+//     this.detectionResolve = null;
+//     this.detectionReject = null;
+//   }
+// }
+
+
+
 
 /**
  * MoveNet Lightning model implementation (TensorFlow.js)
